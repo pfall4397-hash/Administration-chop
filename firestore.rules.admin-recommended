@@ -1,0 +1,34 @@
+// Additions recommandées à AJOUTER manuellement aux règles Firestore existantes de CHOP-CONNECT
+// (Ne remplacez PAS vos règles existantes — fusionnez uniquement ces blocs à l'intérieur de
+//  match /databases/{database}/documents { ... } après revue).
+
+/*
+  // 1. Journal d'audit administrateur (immuable : aucune modification ni suppression)
+  match /auditLogs/{logId} {
+    allow get, list: if isAdmin();
+    allow create: if isAdmin()
+      && isValidId(logId)
+      && request.resource.data.keys().hasOnly([
+        'id', 'actorUid', 'actorEmail', 'actorLevel', 'action',
+        'module', 'targetType', 'targetId', 'summary', 'severity', 'createdAt'
+      ])
+      && request.resource.data.actorUid == request.auth.uid
+      && request.resource.data.severity in ['info', 'warning', 'critical'];
+    allow update, delete: if false;
+  }
+
+  // 2. Métadonnées multi-niveaux des administrateurs (strictement gérées par le super-admin)
+  match /adminRoles/{adminUid} {
+    allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+    allow list: if isAdmin();
+    allow create, update, delete: if isValidId(adminUid)
+      && request.auth.token.email == 'pfall4397@gmail.com'
+      && request.auth.token.email_verified == true;
+  }
+
+  // 3. Catégories enrichies (lecture publique, écriture admin)
+  match /categoriesMeta/{categoryId} {
+    allow get, list: if true;
+    allow create, update, delete: if isValidId(categoryId) && isAdmin();
+  }
+*/

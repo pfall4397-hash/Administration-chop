@@ -1,0 +1,6 @@
+{
+  "name": "CHOP CONNECT ADMIN",
+  "description": "Panneau d'administration centralisé, sécurisé et connecté en temps réel à la plateforme CHOP CONNECT (Firebase, Cloud Firestore et Supabase Storage).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
