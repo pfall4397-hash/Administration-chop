@@ -4,8 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  const rawBase = (process.env.VITE_BASE_PATH || '').trim();
+  // En build de production, './' fonctionne aussi bien sur la racine que sur un sous-dossier GitHub Pages (/CHOP-CONNECT-ADMIN/).
+  const base = command === 'build' ? (rawBase || './') : (rawBase || '/');
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -24,6 +29,21 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+      // Prépare la compatibilité GitHub Pages dans le dossier de sortie (dist ou docs)
+      {
+        name: 'github-pages-spa-files',
+        apply: 'build',
+        writeBundle(options): void {
+          const outDir = options.dir ? path.resolve(options.dir) : path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(outDir)) return;
+          fs.writeFileSync(path.join(outDir, '.nojekyll'), '');
+          const indexHtmlPath = path.join(outDir, 'index.html');
+          const notFoundPath = path.join(outDir, '404.html');
+          if (fs.existsSync(indexHtmlPath)) {
+            fs.copyFileSync(indexHtmlPath, notFoundPath);
           }
         },
       },

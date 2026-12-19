@@ -31,6 +31,13 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    if (!resp.ok) {
+      throw new Error(`API serveur indisponible (${resp.status})`);
+    }
+    throw new Error('API serveur indisponible sur cet hébergement statique.');
+  }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error((data as { error?: string }).error || `Erreur serveur (${resp.status})`);
