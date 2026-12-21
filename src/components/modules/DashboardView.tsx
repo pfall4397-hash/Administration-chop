@@ -27,6 +27,28 @@ import {
 import { FilterTabs, PageHeader, SkeletonRows, StatCard } from '../ui/DataPrimitives';
 
 type RangeKey = '7d' | '30d' | 'all';
+type ChartMetric = 'ca' | 'commandes' | 'commissions';
+
+const CHART_METRIC_META: Record<ChartMetric, { label: string; subtitle: string; color: string; isCurrency: boolean }> = {
+  ca: {
+    label: 'Chiffre d’affaires',
+    subtitle: 'Chiffre d’affaires journalier validé (FCFA)',
+    color: '#059669',
+    isCurrency: true,
+  },
+  commandes: {
+    label: 'Commandes',
+    subtitle: 'Nombre de commandes valides par jour',
+    color: '#0EA5E9',
+    isCurrency: false,
+  },
+  commissions: {
+    label: 'Commissions',
+    subtitle: 'Commissions plateforme générées par jour (FCFA)',
+    color: '#D97706',
+    isCurrency: true,
+  },
+};
 
 const PIE_COLORS = ['#059669', '#0EA5E9', '#D97706', '#DC2626', '#64748B'];
 
@@ -45,6 +67,8 @@ export function DashboardView({ onNavigate }: { onNavigate: (id: AdminModuleId) 
   } = useAdmin();
 
   const [range, setRange] = useState<RangeKey>('30d');
+  const [chartMetric, setChartMetric] = useState<ChartMetric>('ca');
+  const activeMetric = CHART_METRIC_META[chartMetric];
 
   const filteredOrders = useMemo(() => {
     if (range === 'all') return orders;
@@ -237,11 +261,20 @@ export function DashboardView({ onNavigate }: { onNavigate: (id: AdminModuleId) 
       {/* Charts grid */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <section className="xl:col-span-2 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-5 min-w-0">
-          <div className="flex items-center justify-between gap-2 mb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Évolution du volume de ventes</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Chiffre d’affaires journalier validé (FCFA)</p>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Évolution — {activeMetric.label}</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{activeMetric.subtitle}</p>
             </div>
+            <FilterTabs<ChartMetric>
+              value={chartMetric}
+              onChange={setChartMetric}
+              options={[
+                { value: 'ca', label: 'CA' },
+                { value: 'commandes', label: 'Commandes' },
+                { value: 'commissions', label: 'Commissions' },
+              ]}
+            />
           </div>
           <div className="h-72 w-full">
             {revenueSeries.length === 0 ? (
@@ -252,9 +285,9 @@ export function DashboardView({ onNavigate }: { onNavigate: (id: AdminModuleId) 
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={revenueSeries} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                   <defs>
-                    <linearGradient id="gmvFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#059669" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#059669" stopOpacity={0.0} />
+                    <linearGradient id="metricFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor={activeMetric.color} stopOpacity={0.28} />
+                      <stop offset="95%" stopColor={activeMetric.color} stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
@@ -263,13 +296,23 @@ export function DashboardView({ onNavigate }: { onNavigate: (id: AdminModuleId) 
                     tick={{ fill: axisColor, fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
+                    allowDecimals={activeMetric.isCurrency}
+                    tickFormatter={(v) => (activeMetric.isCurrency && v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
                   />
                   <Tooltip
                     contentStyle={tooltipStyle}
-                    formatter={(val) => [formatXOF(Number(val) || 0), 'CA']}
+                    formatter={(val) => [
+                      activeMetric.isCurrency ? formatXOF(Number(val) || 0) : `${Number(val) || 0}`,
+                      activeMetric.label,
+                    ]}
                   />
-                  <Area type="monotone" dataKey="ca" stroke="#059669" strokeWidth={2} fill="url(#gmvFill)" />
+                  <Area
+                    type="monotone"
+                    dataKey={chartMetric}
+                    stroke={activeMetric.color}
+                    strokeWidth={2}
+                    fill="url(#metricFill)"
+                  />
                 </AreaChart>
               </ResponsiveContainer>
             )}
@@ -378,7 +421,19 @@ export function DashboardView({ onNavigate }: { onNavigate: (id: AdminModuleId) 
                   recentOrders.map((o) => {
                     const st = ORDER_STATUS_META[o.orderStatus] || { label: o.orderStatus, tone: 'text-slate-500' };
                     return (
-                      <tr key={o.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <tr
+                        key={o.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onNavigate('orders')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onNavigate('orders');
+                          }
+                        }}
+                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 cursor-pointer focus:outline-none focus:bg-emerald-50/50 dark:focus:bg-emerald-950/30 transition-colors"
+                      >
                         <td className="px-5 py-3 font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           #{o.id.slice(-7)}
                           <div className="text-[11px] font-sans text-slate-400">{formatRelativeDate(o.createdAt)}</div>

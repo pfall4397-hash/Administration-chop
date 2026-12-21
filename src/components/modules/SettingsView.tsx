@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { HardDrive, Shield, Trash2, Upload, UserPlus } from 'lucide-react';
+import { Check, Copy, HardDrive, Shield, Trash2, Upload, UserPlus } from 'lucide-react';
 import { useAdmin } from '../../context/AdminContext';
 import { FIREBASE_CONFIG_META } from '../../firebase';
 import { adminApi } from '../../services/api';
@@ -22,12 +22,46 @@ export function SettingsView() {
     refreshServerData,
     recordAudit,
     notify,
+    users,
+    shops,
+    products,
+    orders,
+    payments,
+    reports,
+    roleRequests,
+    merchantSubscriptions,
+    subscriptionPayments,
+    subscriptionAuditLogs,
   } = useAdmin();
 
   const [tab, setTab] = useState<'general' | 'team' | 'storage' | 'infra'>('general');
   const canSettings = hasPermission('settings.manage');
   const canAdmins = hasPermission('admins.manage');
   const canStorage = hasPermission('storage.manage');
+  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const authorizedDomains = Array.from(
+    new Set(
+      [
+        currentHost,
+        'pfall4397-hash.github.io',
+        'ais-dev-fzpruvavvx7f4ua65ic2it-1037235077960.europe-west2.run.app',
+        'ais-pre-fzpruvavvx7f4ua65ic2it-1037235077960.europe-west2.run.app',
+      ].filter(Boolean),
+    ),
+  );
+
+  const handleCopyDomain = async (domain: string) => {
+    try {
+      await navigator.clipboard.writeText(domain);
+      setCopiedDomain(domain);
+      notify(`Domaine copié : ${domain}`, 'success');
+      window.setTimeout(() => setCopiedDomain((prev) => (prev === domain ? null : prev)), 2000);
+    } catch {
+      notify('Sélectionnez le domaine manuellement pour le copier.', 'warning');
+    }
+  };
 
   // General settings form state
   const [form, setForm] = useState<Partial<GeneralSettings>>({});
@@ -467,50 +501,118 @@ export function SettingsView() {
       )}
 
       {tab === 'infra' && (
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 max-w-3xl">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <Shield className="w-4 h-4 text-emerald-600" />
-            État des connexions existantes CHOP CONNECT
+        <div className="space-y-5 max-w-3xl">
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <Shield className="w-4 h-4 text-emerald-600" />
+              État des connexions existantes CHOP CONNECT
+            </div>
+            <dl className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-slate-500">Projet Firebase partagé</dt>
+                <dd className="font-mono text-slate-900 dark:text-slate-100">{FIREBASE_CONFIG_META.projectId}</dd>
+              </div>
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-slate-500">Base Cloud Firestore existante</dt>
+                <dd className="font-mono text-slate-900 dark:text-slate-100">{FIREBASE_CONFIG_META.databaseId}</dd>
+              </div>
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-slate-500">Mode vérification serveur (Firebase Admin)</dt>
+                <dd className="font-medium text-slate-900 dark:text-slate-100">
+                  {configStatus?.firebase.adminMode === 'service_account'
+                    ? 'Compte de service actif'
+                    : configStatus?.firebase.adminMode === 'adc'
+                      ? 'ADC Cloud actif'
+                      : 'Non configuré côté serveur'}
+                </dd>
+              </div>
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-slate-500">Projet Supabase Storage</dt>
+                <dd className="font-mono text-slate-900 dark:text-slate-100">
+                  {FIREBASE_CONFIG_META.supabaseProjectRef} · {FIREBASE_CONFIG_META.supabaseBucket}
+                </dd>
+              </div>
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-slate-500">Clé serveur Supabase (privée)</dt>
+                <dd className={configStatus?.supabase.hasServiceRoleKey ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
+                  {configStatus?.supabase.hasServiceRoleKey ? 'Configurée sur le serveur' : 'À ajouter dans les secrets serveur'}
+                </dd>
+              </div>
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-slate-500">Super-Admin Bootstrap</dt>
+                <dd className="font-mono text-slate-900 dark:text-slate-100">{FIREBASE_CONFIG_META.bootstrapAdminEmail}</dd>
+              </div>
+            </dl>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Aucune nouvelle base de données n’a été créée et le dépôt principal CHOP-CONNECT n’a pas été modifié. Consultez <span className="font-mono">DEPLOYMENT.md</span> et <span className="font-mono">firestore.rules.admin-recommended</span> pour le déploiement du dépôt indépendant <span className="font-mono">CHOP-CONNECT-ADMIN</span>.
+            </p>
           </div>
-          <dl className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-            <div className="py-3 flex justify-between gap-4">
-              <dt className="text-slate-500">Projet Firebase partagé</dt>
-              <dd className="font-mono text-slate-900 dark:text-slate-100">{FIREBASE_CONFIG_META.projectId}</dd>
+
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Volumétrie Firestore en direct</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Nombre de documents actuellement synchronisés depuis la base partagée</p>
             </div>
-            <div className="py-3 flex justify-between gap-4">
-              <dt className="text-slate-500">Base Cloud Firestore existante</dt>
-              <dd className="font-mono text-slate-900 dark:text-slate-100">{FIREBASE_CONFIG_META.databaseId}</dd>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              {[
+                { label: 'users', count: users.length },
+                { label: 'shops', count: shops.length },
+                { label: 'products', count: products.length },
+                { label: 'orders', count: orders.length },
+                { label: 'payments', count: payments.length },
+                { label: 'reports', count: reports.length },
+                { label: 'roleRequests', count: roleRequests.length },
+                { label: 'merchantSubscriptions', count: merchantSubscriptions.length },
+                { label: 'subscriptionPayments', count: subscriptionPayments.length },
+                { label: 'subscriptionAuditLogs', count: subscriptionAuditLogs.length },
+              ].map((col) => (
+                <div key={col.label} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2.5">
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{col.label}</div>
+                  <div className="mt-0.5 text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {col.count}
+                  </div>
+                </div>
+              ))}
             </div>
-            <div className="py-3 flex justify-between gap-4">
-              <dt className="text-slate-500">Mode vérification serveur (Firebase Admin)</dt>
-              <dd className="font-medium text-slate-900 dark:text-slate-100">
-                {configStatus?.firebase.adminMode === 'service_account'
-                  ? 'Compte de service actif'
-                  : configStatus?.firebase.adminMode === 'adc'
-                    ? 'ADC Cloud actif'
-                    : 'Non configuré côté serveur'}
-              </dd>
+          </div>
+
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Domaines autorisés Firebase Auth</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                À vérifier dans Console Firebase → Authentication → Settings → Domaines autorisés pour la connexion Google.
+              </p>
             </div>
-            <div className="py-3 flex justify-between gap-4">
-              <dt className="text-slate-500">Projet Supabase Storage</dt>
-              <dd className="font-mono text-slate-900 dark:text-slate-100">
-                {FIREBASE_CONFIG_META.supabaseProjectRef} · {FIREBASE_CONFIG_META.supabaseBucket}
-              </dd>
-            </div>
-            <div className="py-3 flex justify-between gap-4">
-              <dt className="text-slate-500">Clé serveur Supabase (privée)</dt>
-              <dd className={configStatus?.supabase.hasServiceRoleKey ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
-                {configStatus?.supabase.hasServiceRoleKey ? 'Configurée sur le serveur' : 'À ajouter dans les secrets serveur'}
-              </dd>
-            </div>
-            <div className="py-3 flex justify-between gap-4">
-              <dt className="text-slate-500">Super-Admin Bootstrap</dt>
-              <dd className="font-mono text-slate-900 dark:text-slate-100">{FIREBASE_CONFIG_META.bootstrapAdminEmail}</dd>
-            </div>
-          </dl>
-          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Aucune nouvelle base de données n’a été créée et le dépôt principal CHOP-CONNECT n’a pas été modifié. Consultez <span className="font-mono">DEPLOYMENT.md</span> et <span className="font-mono">firestore.rules.admin-recommended</span> pour le déploiement du dépôt indépendant <span className="font-mono">CHOP-CONNECT-ADMIN</span>.
-          </p>
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {authorizedDomains.map((domain) => (
+                <li key={domain} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-mono text-slate-900 dark:text-slate-100 truncate">{domain}</div>
+                    {domain === currentHost && (
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-400">Domaine actif</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyDomain(domain)}
+                    className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    {copiedDomain === domain ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        Copié
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copier
+                      </>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       )}
     </div>

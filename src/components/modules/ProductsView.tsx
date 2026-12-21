@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
 import { useAdmin } from '../../context/AdminContext';
 import { deleteProductInFirestore, updateProductInFirestore } from '../../services/firestoreAdmin';
@@ -9,21 +9,26 @@ import {
   EmptyState,
   FilterTabs,
   PageHeader,
+  PaginationBar,
   SafeThumb,
   SearchInput,
   SlideDrawer,
   StatCard,
 } from '../ui/DataPrimitives';
 
+const PAGE_SIZE = 20;
+
 export function ProductsView() {
-  const { products, hasPermission, recordAudit, notify } = useAdmin();
+  const { products, users, shops, hasPermission, recordAudit, notify } = useAdmin();
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'all' | ProductCategory>('all');
+  const [merchantFilter, setMerchantFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | Product['status']>('all');
   const [editing, setEditing] = useState<Product | null>(null);
   const [draft, setDraft] = useState<Partial<Product>>({});
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   const canWrite = hasPermission('products.write');
 
@@ -37,19 +42,93 @@ export function ProductsView() {
     [products],
   );
 
+  const merchantMeta = useMemo(() => {
+    const userById = new Map(users.map((u) => [u.uid, u]));
+    const ownerByShopId = new Map(shops.map((s) => [s.id, s.ownerId]));
+    const countsByOwner = new Map<string, number>();
+
+    for (const p of products) {
+      const ownerId = p.ownerId || ownerByShopId.get(p.shopId) || '';
+      if (!ownerId) continue;
+      countsByOwner.set(ownerId, (countsByOwner.get(ownerId) || 0) + 1);
+    }
+
+    const options: Array<{ ownerId: string; label: string; count: number }> = [];
+    const seen = new Set<string>();
+    for (const u of users) {
+      if (u.role === 'merchant' || countsByOwner.has(u.uid)) {
+        seen.add(u.uid);
+        options.push({
+          ownerId: u.uid,
+          label: u.displayName || u.email || u.uid.slice(0, 8),
+          count: countsByOwner.get(u.uid) || 0,
+        });
+      }
+    }
+    for (const [ownerId, count] of countsByOwner.entries()) {
+      if (!seen.has(ownerId)) {
+        const u = userById.get(ownerId);
+        options.push({
+          ownerId,
+          label: u?.displayName || u?.email || ownerId.slice(0, 8),
+          count,
+        });
+      }
+    }
+    options.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'fr'));
+    return { options, userById, ownerByShopId };
+  }, [users, shops, products]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
+      const resolvedOwner = p.ownerId || merchantMeta.ownerByShopId.get(p.shopId) || '';
+      if (merchantFilter !== 'all' && resolvedOwner !== merchantFilter) return false;
       if (catFilter !== 'all' && p.category !== catFilter) return false;
       if (statusFilter !== 'all' && p.status !== statusFilter) return false;
       if (!q) return true;
+      const ownerName = (merchantMeta.userById.get(resolvedOwner)?.displayName || '').toLowerCase();
       return (
         p.title.toLowerCase().includes(q) ||
         p.shopName.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q)
+        p.category.toLowerCase().includes(q) ||
+        ownerName.includes(q)
       );
     });
-  }, [products, search, catFilter, statusFilter]);
+  }, [products, search, catFilter, merchantFilter, statusFilter, merchantMeta]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, catFilter, merchantFilter, statusFilter]);
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, page]);
+
+  const handleQuickStatusChange = async (product: Product, nextStatus: Product['status']) => {
+    if (!canWrite || product.status === nextStatus) return;
+    setBusyId(product.id);
+    try {
+      await updateProductInFirestore(product.id, { status: nextStatus });
+      await recordAudit({
+        action: 'product.status_changed',
+        module: 'products',
+        targetType: 'product',
+        targetId: product.id,
+        summary: `Statut du produit « ${product.title} » passé de ${product.status} à ${nextStatus}`,
+        severity: nextStatus === 'archived' ? 'warning' : 'info',
+      });
+      notify(
+        `Statut mis à jour : ${nextStatus === 'active' ? 'Actif' : nextStatus === 'out_of_stock' ? 'Rupture' : 'Archivé'}`,
+        'success',
+      );
+    } catch (err) {
+      notify(getFriendlyError(err), 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,7 +194,20 @@ export function ProductsView() {
 
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
-          <SearchInput value={search} onChange={setSearch} placeholder="Rechercher un produit ou une boutique…" className="flex-1 max-w-md" />
+          <SearchInput value={search} onChange={setSearch} placeholder="Rechercher un produit, une boutique ou un commerçant…" className="flex-1 max-w-md" />
+          <select
+            aria-label="Filtrer par commerçant"
+            value={merchantFilter}
+            onChange={(e) => setMerchantFilter(e.target.value)}
+            className="h-10 px-3 text-xs bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg max-w-[220px]"
+          >
+            <option value="all">Tous les commerçants</option>
+            {merchantMeta.options.map((m) => (
+              <option key={m.ownerId} value={m.ownerId}>
+                {m.label} ({m.count})
+              </option>
+            ))}
+          </select>
           <select
             aria-label="Filtrer par catégorie"
             value={catFilter}
@@ -158,7 +250,7 @@ export function ProductsView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filtered.map((p) => {
+                {paginated.map((p) => {
                   const statusTone =
                     p.status === 'active'
                       ? 'text-emerald-700 dark:text-emerald-400'
@@ -186,7 +278,23 @@ export function ProductsView() {
                       <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
                         {p.stock} · {p.soldCount || 0}
                       </td>
-                      <td className={`px-4 py-3 font-medium whitespace-nowrap ${statusTone}`}>{statusLabel}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {canWrite ? (
+                          <select
+                            aria-label={`Statut de ${p.title}`}
+                            value={p.status}
+                            disabled={busyId === p.id}
+                            onChange={(e) => handleQuickStatusChange(p, e.target.value as Product['status'])}
+                            className={`bg-transparent border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium cursor-pointer disabled:opacity-50 ${statusTone}`}
+                          >
+                            <option value="active">Actif</option>
+                            <option value="out_of_stock">Rupture</option>
+                            <option value="archived">Archivé</option>
+                          </select>
+                        ) : (
+                          <span className={`font-medium ${statusTone}`}>{statusLabel}</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         {canWrite && (
                           <div className="inline-flex items-center gap-1">
@@ -218,6 +326,7 @@ export function ProductsView() {
               </tbody>
             </table>
           </div>
+          <PaginationBar page={page} pageSize={PAGE_SIZE} totalItems={filtered.length} onPageChange={setPage} />
         </div>
       )}
 

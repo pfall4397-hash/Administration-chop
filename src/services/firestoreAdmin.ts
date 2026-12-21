@@ -8,6 +8,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -15,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import type {
+  MerchantSubscription,
   Order,
   OrderStatus,
   PaymentRecordStatus,
@@ -23,9 +25,10 @@ import type {
   ReportRecord,
   RoleChangeRequest,
   Shop,
+  SubscriptionPayment,
   UserRole,
 } from '../types/admin';
-import { clampStr, formatXOF, sanitizeId } from '../utils/format';
+import { clampStr, formatXOF, sanitizeId, toJsDate } from '../utils/format';
 
 export async function updateUserRoleInFirestore(uid: string, role: UserRole) {
   await updateDoc(doc(db, 'users', uid), {
@@ -279,3 +282,168 @@ export async function sendBroadcastNotification(
   }
   return uniqueIds.length;
 }
+
+export async function markNotificationReadInFirestore(notificationId: string) {
+  await updateDoc(doc(db, 'notifications', sanitizeId(notificationId)), {
+    read: true,
+  });
+}
+
+export async function markAllNotificationsReadInFirestore(notificationIds: string[]) {
+  const uniqueIds = Array.from(new Set(notificationIds.filter(Boolean)));
+  const chunkSize = 400;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const batch = writeBatch(db);
+    for (const id of uniqueIds.slice(i, i + chunkSize)) {
+      batch.update(doc(db, 'notifications', sanitizeId(id)), { read: true });
+    }
+    await batch.commit();
+  }
+  return uniqueIds.length;
+}
+
+export async function saveSubscriptionPriceInFirestore(params: {
+  amountXof: number;
+  previousPriceXof: number;
+  commissionRate: number;
+  adminUid: string;
+  adminEmail: string;
+  note?: string;
+}) {
+  const safePrice = Math.max(100, Math.min(1000000, Math.round(params.amountXof)));
+  const safeRate = Math.max(0, Math.min(0.3, Number.isFinite(params.commissionRate) ? params.commissionRate : 0.05));
+  const batch = writeBatch(db);
+
+  batch.set(
+    doc(db, 'platformSettings', 'global'),
+    {
+      commissionRate: safeRate,
+      subscriptionAmountXof: safePrice,
+      updatedBy: sanitizeId(params.adminUid),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+
+  const logId = sanitizeId(`sublog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  batch.set(doc(db, 'subscriptionAuditLogs', logId), {
+    id: logId,
+    merchantId: 'global',
+    adminId: sanitizeId(params.adminUid),
+    adminEmail: clampStr(params.adminEmail || '', 120),
+    action: 'price_change',
+    note: clampStr(params.note || `Tarif mensuel modifié de ${formatXOF(params.previousPriceXof)} à ${formatXOF(safePrice)}`, 500),
+    previousPriceXof: Math.max(0, Math.round(params.previousPriceXof)),
+    nextPriceXof: safePrice,
+    createdAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+  return safePrice;
+}
+
+export async function applyMerchantSubscriptionActionAtomically(params: {
+  merchantId: string;
+  existing: MerchantSubscription | null;
+  action: 'activate' | 'extend_30d' | 'suspend';
+  amountXof: number;
+  adminUid: string;
+  adminEmail: string;
+  note?: string;
+}) {
+  const merchantId = sanitizeId(params.merchantId);
+  const subRef = doc(db, 'merchantSubscriptions', merchantId);
+  const nowMs = Date.now();
+  const dayMs = 86400 * 1000;
+  const durationDays = 30;
+  const safeAmount = Math.max(100, Math.min(1000000, Math.round(params.amountXof || 5000)));
+  const prevStatus = params.existing?.status || 'none';
+  const existingExpiresMs = toJsDate(params.existing?.expiresAt)?.getTime() || 0;
+
+  let nextStatus: MerchantSubscription['status'];
+  let nextTrialStatus: MerchantSubscription['trialStatus'] = params.existing?.trialStatus || 'none';
+  let startAt = params.existing?.startAt ? Timestamp.fromDate(toJsDate(params.existing.startAt) || new Date(nowMs)) : null;
+  let expiresAt = params.existing?.expiresAt ? Timestamp.fromDate(toJsDate(params.existing.expiresAt) || new Date(nowMs)) : null;
+
+  if (params.action === 'suspend') {
+    nextStatus = 'suspended';
+  } else {
+    nextStatus = 'active';
+    nextTrialStatus = params.existing?.hasUsedTrial ? 'converted' : 'none';
+    const baseMs = params.action === 'extend_30d' && existingExpiresMs > nowMs ? existingExpiresMs : nowMs;
+    startAt = params.action === 'extend_30d' && startAt ? startAt : Timestamp.fromMillis(nowMs);
+    expiresAt = Timestamp.fromMillis(baseMs + durationDays * dayMs);
+  }
+
+  const batch = writeBatch(db);
+
+  if (params.existing) {
+    batch.update(subRef, {
+      status: nextStatus,
+      amount: safeAmount,
+      currency: 'XOF',
+      durationDays,
+      startAt,
+      expiresAt,
+      nextPaymentAt: expiresAt,
+      trialStatus: nextTrialStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(subRef, {
+      merchantId,
+      status: nextStatus,
+      amount: safeAmount,
+      currency: 'XOF',
+      durationDays,
+      startAt,
+      expiresAt,
+      nextPaymentAt: expiresAt,
+      lastPaymentId: null,
+      trialStatus: nextTrialStatus,
+      trialDurationDays: 7,
+      trialStartAt: null,
+      trialEndAt: null,
+      hasUsedTrial: false,
+      sentReminders: [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const logId = sanitizeId(`sublog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  batch.set(doc(db, 'subscriptionAuditLogs', logId), {
+    id: logId,
+    merchantId,
+    adminId: sanitizeId(params.adminUid),
+    adminEmail: clampStr(params.adminEmail || '', 120),
+    action: params.action,
+    note: clampStr(
+      params.note ||
+        (params.action === 'suspend'
+          ? 'Abonnement suspendu par l’administrateur'
+          : params.action === 'extend_30d'
+            ? 'Abonnement prolongé de 30 jours'
+            : 'Abonnement activé pour 30 jours'),
+      500,
+    ),
+    previousStatus: prevStatus,
+    nextStatus,
+    createdAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+}
+
+export async function updateSubscriptionPaymentStatusInFirestore(
+  paymentId: string,
+  status: SubscriptionPayment['status'],
+) {
+  await updateDoc(doc(db, 'subscriptionPayments', sanitizeId(paymentId)), {
+    status,
+    ...(status === 'succeeded' ? { paidAt: serverTimestamp() } : {}),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+

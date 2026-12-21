@@ -1,9 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Pencil, ShieldCheck, Trash2 } from 'lucide-react';
+import { Package, Pencil, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAdmin } from '../../context/AdminContext';
-import { deleteShopInFirestore, updateShopInFirestore } from '../../services/firestoreAdmin';
-import { PRODUCT_CATEGORIES, type Shop } from '../../types/admin';
-import { formatCompactNumber, getFriendlyError } from '../../utils/format';
+import {
+  deleteShopInFirestore,
+  updateProductInFirestore,
+  updateShopInFirestore,
+} from '../../services/firestoreAdmin';
+import { PRODUCT_CATEGORIES, type Product, type Shop } from '../../types/admin';
+import { formatCompactNumber, formatXOF, getFriendlyError } from '../../utils/format';
 import {
   ConfirmModal,
   EmptyState,
@@ -23,14 +27,55 @@ export function ShopsView() {
   const [draft, setDraft] = useState<Partial<Shop>>({});
   const [deleteTarget, setDeleteTarget] = useState<Shop | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [productsShop, setProductsShop] = useState<Shop | null>(null);
+  const [shopProductSearch, setShopProductSearch] = useState('');
 
   const canWrite = hasPermission('shops.write');
+  const canWriteProducts = hasPermission('products.write');
 
-  const productCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of products) map.set(p.shopId, (map.get(p.shopId) || 0) + 1);
+  const productsByShop = useMemo(() => {
+    const map = new Map<string, Product[]>();
+    for (const p of products) {
+      const list = map.get(p.shopId) || [];
+      list.push(p);
+      map.set(p.shopId, list);
+    }
     return map;
   }, [products]);
+
+  const activeShopProducts = useMemo(() => {
+    if (!productsShop) return [];
+    const list = productsByShop.get(productsShop.id) || [];
+    const q = shopProductSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (p) => p.title.toLowerCase().includes(q) || p.category.toLowerCase().includes(q),
+    );
+  }, [productsShop, productsByShop, shopProductSearch]);
+
+  const handleQuickProductStatus = async (product: Product, nextStatus: Product['status']) => {
+    if (!canWriteProducts || product.status === nextStatus) return;
+    setBusyId(product.id);
+    try {
+      await updateProductInFirestore(product.id, { status: nextStatus });
+      await recordAudit({
+        action: 'product.status_changed',
+        module: 'products',
+        targetType: 'product',
+        targetId: product.id,
+        summary: `Statut du produit « ${product.title} » (${product.shopName}) changé de ${product.status} à ${nextStatus}`,
+        severity: nextStatus === 'archived' ? 'warning' : 'info',
+      });
+      notify(
+        `Statut mis à jour : ${nextStatus === 'active' ? 'Actif' : nextStatus === 'out_of_stock' ? 'Rupture' : 'Archivé'}`,
+        'success',
+      );
+    } catch (err) {
+      notify(getFriendlyError(err), 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const counts = useMemo(
     () => ({
@@ -212,8 +257,18 @@ export function ShopsView() {
                     <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
                       {s.category} · {s.city}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {productCounts.get(s.id) || 0}
+                    <td className="px-4 py-3 text-right font-mono tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShopProductSearch('');
+                          setProductsShop(s);
+                        }}
+                        className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline font-medium cursor-pointer"
+                      >
+                        <Package className="w-3.5 h-3.5" />
+                        {(productsByShop.get(s.id) || []).length}
+                      </button>
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       {formatCompactNumber(s.followersCount || 0)}
@@ -365,6 +420,75 @@ export function ShopsView() {
               </button>
             </div>
           </form>
+        )}
+      </SlideDrawer>
+
+      <SlideDrawer
+        open={Boolean(productsShop)}
+        title={`Produits — ${productsShop?.name || ''}`}
+        subtitle={
+          productsShop
+            ? `${(productsByShop.get(productsShop.id) || []).length} produit${(productsByShop.get(productsShop.id) || []).length > 1 ? 's' : ''} · ${productsShop.city}`
+            : undefined
+        }
+        onClose={() => setProductsShop(null)}
+      >
+        {productsShop && (
+          <div className="space-y-4">
+            <SearchInput
+              value={shopProductSearch}
+              onChange={setShopProductSearch}
+              placeholder="Rechercher un produit de cette boutique…"
+            />
+            {activeShopProducts.length === 0 ? (
+              <EmptyState
+                title="Aucun produit"
+                description="Aucun produit ne correspond à cette boutique ou à votre recherche."
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                {activeShopProducts.map((p) => {
+                  const statusTone =
+                    p.status === 'active'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : p.status === 'out_of_stock'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-500';
+                  const statusLabel =
+                    p.status === 'active' ? 'Actif' : p.status === 'out_of_stock' ? 'Rupture' : 'Archivé';
+                  return (
+                    <div key={p.id} className="p-3 flex items-center justify-between gap-3 bg-white dark:bg-[#111827]">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <SafeThumb src={p.imageUrl} alt={p.title} size="sm" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{p.title}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{p.category}</div>
+                          <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {formatXOF(p.price)} · Stock {p.stock} · {p.soldCount || 0} vendu{(p.soldCount || 0) > 1 ? 's' : ''}
+                          </div>
+                        </div>
+                      </div>
+                      {canWriteProducts ? (
+                        <select
+                          aria-label={`Statut de ${p.title}`}
+                          value={p.status}
+                          disabled={busyId === p.id}
+                          onChange={(e) => handleQuickProductStatus(p, e.target.value as Product['status'])}
+                          className={`bg-transparent border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50 ${statusTone}`}
+                        >
+                          <option value="active">Actif</option>
+                          <option value="out_of_stock">Rupture</option>
+                          <option value="archived">Archivé</option>
+                        </select>
+                      ) : (
+                        <span className={`text-[11px] font-medium shrink-0 ${statusTone}`}>{statusLabel}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </SlideDrawer>
 

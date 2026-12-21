@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Eye, RotateCcw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Eye, Printer, RotateCcw } from 'lucide-react';
 import { useAdmin } from '../../context/AdminContext';
 import { refundOrderAtomically, updateOrderInFirestore } from '../../services/firestoreAdmin';
 import type { Order, OrderStatus } from '../../types/admin';
@@ -16,10 +16,13 @@ import {
   EmptyState,
   FilterTabs,
   PageHeader,
+  PaginationBar,
   SearchInput,
   SlideDrawer,
   StatCard,
 } from '../ui/DataPrimitives';
+
+const PAGE_SIZE = 20;
 
 export function OrdersView({ mode = 'orders' }: { mode?: 'orders' | 'deliveries' }) {
   const { admin, orders, users, hasPermission, recordAudit, notify } = useAdmin();
@@ -28,6 +31,7 @@ export function OrdersView({ mode = 'orders' }: { mode?: 'orders' | 'deliveries'
   const [selected, setSelected] = useState<Order | null>(null);
   const [refundTarget, setRefundTarget] = useState<Order | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   const canWrite = mode === 'deliveries' ? hasPermission('deliveries.manage') || hasPermission('orders.write') : hasPermission('orders.write');
   const canRefund = hasPermission('payments.refund');
@@ -66,6 +70,15 @@ export function OrdersView({ mode = 'orders' }: { mode?: 'orders' | 'deliveries'
       );
     });
   }, [orders, search, statusFilter, mode]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, mode]);
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, page]);
 
   const handleStatusChange = async (order: Order, nextStatus: OrderStatus) => {
     if (!canWrite) return;
@@ -204,7 +217,7 @@ export function OrdersView({ mode = 'orders' }: { mode?: 'orders' | 'deliveries'
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filtered.map((o) => {
+                {paginated.map((o) => {
                   const st = ORDER_STATUS_META[o.orderStatus];
                   return (
                     <tr key={o.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
@@ -286,6 +299,7 @@ export function OrdersView({ mode = 'orders' }: { mode?: 'orders' | 'deliveries'
               </tbody>
             </table>
           </div>
+          <PaginationBar page={page} pageSize={PAGE_SIZE} totalItems={filtered.length} onPageChange={setPage} />
         </div>
       )}
 
@@ -354,9 +368,88 @@ export function OrdersView({ mode = 'orders' }: { mode?: 'orders' | 'deliveries'
                 <p className="mt-1">{selected.disputeReason}</p>
               </div>
             )}
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Imprimer le bon
+              </button>
+              {canRefund && selected.orderStatus !== 'refunded' && selected.orderStatus !== 'cancelled' && (
+                <button
+                  type="button"
+                  onClick={() => setRefundTarget(selected)}
+                  className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Rembourser
+                </button>
+              )}
+            </div>
           </div>
         )}
       </SlideDrawer>
+
+      {selected && (
+        <div className="hidden print:block fixed inset-0 z-[200] bg-white text-slate-900 p-10">
+          <div className="max-w-2xl mx-auto space-y-6 text-xs">
+            <div className="flex items-start justify-between border-b border-slate-300 pb-4">
+              <div>
+                <h1 className="text-lg font-bold tracking-tight">CHOP CONNECT — Bon de commande</h1>
+                <p className="text-slate-600 font-mono">#{selected.id}</p>
+              </div>
+              <div className="text-right text-slate-600">
+                <div>{formatDateTime(selected.createdAt)}</div>
+                <div className="font-semibold text-slate-900">{selected.shopName}</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-6">
+              <div>
+                <div className="font-semibold text-slate-500 uppercase tracking-wide text-[10px]">Client</div>
+                <div className="mt-1 font-medium text-slate-900">{selected.buyerName}</div>
+                <div className="font-mono text-slate-600">{selected.buyerPhone}</div>
+              </div>
+              <div>
+                <div className="font-semibold text-slate-500 uppercase tracking-wide text-[10px]">Livraison</div>
+                <div className="mt-1 text-slate-900">{selected.deliveryCity}</div>
+                <div className="text-slate-600">{selected.deliveryAddress}</div>
+                {selected.courierName && <div className="mt-1 text-slate-700">Livreur : {selected.courierName}</div>}
+              </div>
+            </div>
+            <table className="w-full text-left border-t border-b border-slate-300">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-600">
+                  <th className="py-2">Article</th>
+                  <th className="py-2 text-right">Qté</th>
+                  <th className="py-2 text-right">PU</th>
+                  <th className="py-2 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {selected.items.map((item, idx) => (
+                  <tr key={`${item.productId}_${idx}`}>
+                    <td className="py-2 font-medium">{item.title}</td>
+                    <td className="py-2 text-right font-mono">{item.quantity}</td>
+                    <td className="py-2 text-right font-mono">{formatXOF(item.price)}</td>
+                    <td className="py-2 text-right font-mono font-medium">{formatXOF(item.price * item.quantity)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="ml-auto max-w-xs space-y-1 font-mono tabular-nums">
+              <div className="flex justify-between text-slate-600"><span>Sous-total</span><span>{formatXOF(selected.subtotal)}</span></div>
+              <div className="flex justify-between text-slate-600"><span>Livraison</span><span>{formatXOF(selected.deliveryFee)}</span></div>
+              <div className="flex justify-between text-slate-600"><span>Paiement</span><span className="font-sans">{PAYMENT_METHOD_LABELS[selected.paymentMethod]}</span></div>
+              <div className="flex justify-between text-sm font-bold text-slate-900 pt-2 border-t border-slate-300">
+                <span>Total</span><span>{formatXOF(selected.totalAmount)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={Boolean(refundTarget)}

@@ -2,7 +2,10 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import {fileURLToPath} from 'url';
 import {defineConfig} from 'vite';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(({command}) => {
   const rawBase = (process.env.VITE_BASE_PATH || '').trim();
@@ -24,8 +27,8 @@ export default defineConfig(({command}) => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(ROOT_DIR, 'dist');
+          const srcAssets = path.resolve(ROOT_DIR, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -37,7 +40,7 @@ export default defineConfig(({command}) => {
         name: 'github-pages-spa-files',
         apply: 'build',
         writeBundle(options): void {
-          const outDir = options.dir ? path.resolve(options.dir) : path.resolve(__dirname, 'dist');
+          const outDir = options.dir ? path.resolve(options.dir) : path.resolve(ROOT_DIR, 'dist');
           if (!fs.existsSync(outDir)) return;
           fs.writeFileSync(path.join(outDir, '.nojekyll'), '');
           const indexHtmlPath = path.join(outDir, 'index.html');
@@ -48,6 +51,20 @@ export default defineConfig(({command}) => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30},
+              {name: 'vendor-firebase', test: /node_modules[\\/](@?firebase)[\\/]/, priority: 25},
+              {name: 'vendor-recharts', test: /node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor)[\\/]/, priority: 20},
+              {name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 15},
+            ],
+          },
+        },
+      },
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
@@ -56,7 +73,7 @@ export default defineConfig(({command}) => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': ROOT_DIR,
       },
     },
     server: {

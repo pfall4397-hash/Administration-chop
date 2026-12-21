@@ -76,6 +76,7 @@ export type AdminModuleId =
   | 'deliveries'
   | 'payments'
   | 'commissions'
+  | 'subscriptions'
   | 'reports'
   | 'notifications'
   | 'analytics'
@@ -243,6 +244,58 @@ export interface RoleChangeRequest {
 export interface AdminRegistryEntry {
   uid: string;
   email?: string;
+  createdAt?: unknown;
+}
+
+export type MerchantSubscriptionStatus = 'pending' | 'active' | 'expired' | 'suspended';
+export type MerchantTrialStatus = 'active' | 'expired' | 'converted' | 'none';
+
+export interface MerchantSubscription {
+  merchantId: string;
+  status: MerchantSubscriptionStatus;
+  amount: number;
+  currency: 'XOF';
+  durationDays: number;
+  startAt?: unknown;
+  expiresAt?: unknown;
+  nextPaymentAt?: unknown;
+  lastPaymentId?: string | null;
+  trialStatus: MerchantTrialStatus;
+  trialDurationDays: number;
+  trialStartAt?: unknown;
+  trialEndAt?: unknown;
+  hasUsedTrial: boolean;
+  sentReminders?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SubscriptionPayment {
+  id: string;
+  merchantId: string;
+  amount: number;
+  currency: 'XOF';
+  provider: 'wave';
+  waveSessionId?: string | null;
+  transactionId?: string | null;
+  clientReference: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'cancelled';
+  paidAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SubscriptionAuditLog {
+  id: string;
+  merchantId: string;
+  adminId: string;
+  adminEmail?: string;
+  action: 'activate' | 'suspend' | 'extend_30d' | 'price_change';
+  note?: string;
+  previousStatus?: string;
+  nextStatus?: string;
+  previousPriceXof?: number;
+  nextPriceXof?: number;
   createdAt?: unknown;
 }
 

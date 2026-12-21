@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Bell,
+  CheckCheck,
   CheckSquare,
   CreditCard,
   Flag,
@@ -13,6 +14,8 @@ import {
   Moon,
   Package,
   Percent,
+  Repeat,
+  Search,
   Settings,
   ShoppingBag,
   Store,
@@ -24,9 +27,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAdmin } from '../context/AdminContext';
+import { markAllNotificationsReadInFirestore, markNotificationReadInFirestore } from '../services/firestoreAdmin';
 import type { AdminModuleId } from '../types/admin';
-import { ADMIN_LEVEL_META, formatRelativeDate } from '../utils/format';
+import { ADMIN_LEVEL_META, formatRelativeDate, getFriendlyError } from '../utils/format';
 import { ChopLogoMark } from './AdminLogin';
+import { CommandPalette } from './CommandPalette';
 import { SafeThumb } from './ui/DataPrimitives';
 
 export interface NavItem {
@@ -55,12 +60,27 @@ export function AdminLayout({
     reports,
     orders,
     notifications,
+    merchantSubscriptions,
     lastSyncedAt,
     dataErrors,
+    notify,
   } = useAdmin();
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const pendingValidations = useMemo(
     () => roleRequests.filter((r) => r.status === 'pending').length,
@@ -73,6 +93,10 @@ export function AdminLayout({
   const activeDeliveries = useMemo(
     () => orders.filter((o) => o.orderStatus === 'in_delivery' || o.orderStatus === 'preparing').length,
     [orders],
+  );
+  const pendingSubs = useMemo(
+    () => merchantSubscriptions.filter((s) => s.status === 'pending' || s.status === 'expired').length,
+    [merchantSubscriptions],
   );
   const unreadNotifs = useMemo(() => notifications.filter((n) => !n.read).slice(0, 8), [notifications]);
 
@@ -115,6 +139,7 @@ export function AdminLayout({
         items: [
           { id: 'payments', label: 'Paiements', group: 'Finance', icon: CreditCard },
           { id: 'commissions', label: 'Commissions', group: 'Finance', icon: Percent },
+          { id: 'subscriptions', label: 'Abonnements', group: 'Finance', icon: Repeat, badge: pendingSubs },
         ],
       },
       {
@@ -127,7 +152,7 @@ export function AdminLayout({
         ],
       },
     ],
-    [pendingValidations, activeDeliveries, openReports],
+    [pendingValidations, activeDeliveries, openReports, pendingSubs],
   );
 
   const currentNav = useMemo(() => {
@@ -138,9 +163,33 @@ export function AdminLayout({
     return navGroups[0].items[0];
   }, [navGroups, activeModule]);
 
+  const allModules = useMemo(
+    () => navGroups.flatMap((g) => g.items.map((item) => ({ id: item.id, label: item.label, group: g.title }))),
+    [navGroups],
+  );
+
   const handleSelect = (id: AdminModuleId) => {
     onSelectModule(id);
     setMobileOpen(false);
+  };
+
+  const handleMarkAllRead = async () => {
+    const unreadIds = unreadNotifs.map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    setMarkingAll(true);
+    try {
+      await markAllNotificationsReadInFirestore(unreadIds);
+      notify('Notifications marquées comme lues.', 'success');
+    } catch (err) {
+      notify(getFriendlyError(err), 'error');
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const handleMarkOneRead = async (notifId: string, alreadyRead: boolean) => {
+    if (alreadyRead) return;
+    await markNotificationReadInFirestore(notifId).catch(() => undefined);
   };
 
   const sidebarContent = (
@@ -264,8 +313,21 @@ export function AdminLayout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Recherche rapide"
+              className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Rechercher…</span>
+              <kbd className="hidden md:inline font-mono text-[10px] text-slate-400 pl-1 border-l border-slate-200 dark:border-slate-700">
+                ⌘K
+              </kbd>
+            </button>
+
             {lastSyncedAt && (
-              <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap mr-2">
+              <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap mx-1">
                 Synchronisé {formatRelativeDate(lastSyncedAt)}
               </span>
             )}
@@ -289,18 +351,32 @@ export function AdminLayout({
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setNotifOpen(false)} />
                   <div className="absolute right-0 mt-2 w-80 max-w-[90vw] bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-40 overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                    <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">Notifications récentes</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNotifOpen(false);
-                          handleSelect('notifications');
-                        }}
-                        className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        Tout voir
-                      </button>
+                      <div className="flex items-center gap-3">
+                        {unreadNotifs.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={markingAll}
+                            onClick={handleMarkAllRead}
+                            title="Tout marquer comme lu"
+                            className="text-[11px] font-medium text-slate-500 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5" />
+                            Lu
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            handleSelect('notifications');
+                          }}
+                          className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          Tout voir
+                        </button>
+                      </div>
                     </div>
                     <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                       {notifications.slice(0, 6).length === 0 ? (
@@ -309,13 +385,22 @@ export function AdminLayout({
                         </div>
                       ) : (
                         notifications.slice(0, 6).map((n) => (
-                          <div key={n.id} className="px-4 py-3">
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => void handleMarkOneRead(n.id, n.read)}
+                            className={`w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer ${
+                              n.read ? 'opacity-70' : ''
+                            }`}
+                          >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{n.title}</span>
+                              <span className={`text-xs truncate ${n.read ? 'font-normal text-slate-700 dark:text-slate-300' : 'font-semibold text-slate-900 dark:text-slate-100'}`}>
+                                {n.title}
+                              </span>
                               <span className="text-[11px] text-slate-400 shrink-0">{formatRelativeDate(n.createdAt)}</span>
                             </div>
                             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{n.body}</p>
-                          </div>
+                          </button>
                         ))
                       )}
                     </div>
@@ -345,6 +430,13 @@ export function AdminLayout({
           {children}
         </main>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        modules={allModules}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={handleSelect}
+      />
     </div>
   );
 }

@@ -19,6 +19,7 @@ import type {
   AuditLogEntry,
   CategoryMetadata,
   GeneralSettings,
+  MerchantSubscription,
   NotificationItem,
   Order,
   PaymentRecord,
@@ -27,6 +28,8 @@ import type {
   RoleChangeRequest,
   ServerConfigStatus,
   Shop,
+  SubscriptionAuditLog,
+  SubscriptionPayment,
   UserProfile,
 } from '../types/admin';
 import { getFriendlyError, toJsDate } from '../utils/format';
@@ -133,7 +136,11 @@ interface AdminContextValue {
   roleRequests: RoleChangeRequest[];
   notifications: NotificationItem[];
   adminRegistry: AdminRegistryEntry[];
+  merchantSubscriptions: MerchantSubscription[];
+  subscriptionPayments: SubscriptionPayment[];
+  subscriptionAuditLogs: SubscriptionAuditLog[];
   commissionRate: number;
+  subscriptionAmountXof: number;
 
   auditLogs: AuditLogEntry[];
   teamMembers: AdminTeamMember[];
@@ -171,7 +178,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
     try {
       const saved = localStorage.getItem('chop_admin_theme');
       if (saved === 'dark' || saved === 'light') return saved;
-      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     } catch {
       return 'light';
     }
@@ -209,9 +216,22 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   const [roleRequests, setRoleRequests] = useState<RoleChangeRequest[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [adminRegistry, setAdminRegistry] = useState<AdminRegistryEntry[]>([]);
+  const [merchantSubscriptions, setMerchantSubscriptions] = useState<MerchantSubscription[]>([]);
+  const [subscriptionPayments, setSubscriptionPayments] = useState<SubscriptionPayment[]>([]);
+  const [subscriptionAuditLogs, setSubscriptionAuditLogs] = useState<SubscriptionAuditLog[]>([]);
   const [commissionRate, setCommissionRate] = useState<number>(0.05);
+  const [subscriptionAmountXof, setSubscriptionAmountXof] = useState<number>(5000);
 
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('chop_admin_local_audit');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
+    } catch {
+      return [];
+    }
+  });
   const [teamMembers, setTeamMembers] = useState<AdminTeamMember[]>([]);
   const [categoriesMeta, setCategoriesMeta] = useState<CategoryMetadata[]>([]);
   const [generalSettings, setGeneralSettings] = useState<GeneralSettings | null>(null);
@@ -248,7 +268,15 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       adminApi.getSettings(),
       adminApi.getConfigStatus(),
     ]);
-    if (logsRes.status === 'fulfilled') setAuditLogs(logsRes.value.logs);
+    if (logsRes.status === 'fulfilled' && Array.isArray(logsRes.value.logs)) {
+      setAuditLogs((prev) => {
+        const seen = new Set(logsRes.value.logs.map((l) => l.id));
+        const localOnly = prev.filter((l) => l.id.startsWith('aud_local_') && !seen.has(l.id));
+        return [...logsRes.value.logs, ...localOnly]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 500);
+      });
+    }
     if (teamRes.status === 'fulfilled') setTeamMembers(teamRes.value.members);
     if (catsRes.status === 'fulfilled') setCategoriesMeta(catsRes.value.categories);
     if (settingsRes.status === 'fulfilled') setGeneralSettings(settingsRes.value.settings);
@@ -268,9 +296,9 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       if (res?.log) {
         setAuditLogs((prev) => [res.log, ...prev].slice(0, 500));
       } else if (admin) {
-        // Optimistic UI fallback if backend audit endpoint is unreachable
+        // Resilient local fallback when backend audit API is unreachable (e.g. GitHub Pages static host)
         const fallbackEntry: AuditLogEntry = {
-          id: `aud_local_${Date.now()}`,
+          id: `aud_local_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           actorUid: admin.uid,
           actorEmail: admin.email,
           actorLevel: admin.level,
@@ -282,7 +310,15 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
           severity: payload.severity || 'info',
           createdAt: new Date().toISOString(),
         };
-        setAuditLogs((prev) => [fallbackEntry, ...prev].slice(0, 500));
+        setAuditLogs((prev) => {
+          const next = [fallbackEntry, ...prev].slice(0, 500);
+          try {
+            localStorage.setItem('chop_admin_local_audit', JSON.stringify(next.filter((i) => i.id.startsWith('aud_local_')).slice(0, 200)));
+          } catch {
+            // ignore storage quota errors
+          }
+          return next;
+        });
       }
     },
     [admin],
@@ -398,6 +434,9 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       setRoleRequests([]);
       setNotifications([]);
       setAdminRegistry([]);
+      setMerchantSubscriptions([]);
+      setSubscriptionPayments([]);
+      setSubscriptionAuditLogs([]);
       return;
     }
 
@@ -505,14 +544,52 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
         doc(db, 'platformSettings', 'global'),
         (snap) => {
           if (snap.exists()) {
-            const rate = snap.data()?.commissionRate;
+            const data = snap.data();
+            const rate = data?.commissionRate;
             if (typeof rate === 'number' && Number.isFinite(rate)) {
               setCommissionRate(rate);
+            }
+            const subPrice = data?.subscriptionAmountXof;
+            if (typeof subPrice === 'number' && Number.isFinite(subPrice) && subPrice >= 100) {
+              setSubscriptionAmountXof(subPrice);
             }
           }
           clearErr('platformSettings');
         },
         (err) => reportErr('platformSettings', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'merchantSubscriptions'), limit(500)),
+        (snap) => {
+          setMerchantSubscriptions(
+            sortByCreatedDesc(snap.docs.map((d) => ({ ...(d.data() as MerchantSubscription), merchantId: d.id }))),
+          );
+          clearErr('merchantSubscriptions');
+          markSynced();
+        },
+        (err) => reportErr('merchantSubscriptions', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'subscriptionPayments'), limit(500)),
+        (snap) => {
+          setSubscriptionPayments(
+            sortByCreatedDesc(snap.docs.map((d) => ({ ...(d.data() as SubscriptionPayment), id: d.id }))),
+          );
+          clearErr('subscriptionPayments');
+          markSynced();
+        },
+        (err) => reportErr('subscriptionPayments', err),
+      ),
+      onSnapshot(
+        query(collection(db, 'subscriptionAuditLogs'), limit(300)),
+        (snap) => {
+          setSubscriptionAuditLogs(
+            sortByCreatedDesc(snap.docs.map((d) => ({ ...(d.data() as SubscriptionAuditLog), id: d.id }))),
+          );
+          clearErr('subscriptionAuditLogs');
+          markSynced();
+        },
+        (err) => reportErr('subscriptionAuditLogs', err),
       ),
     ];
 
@@ -595,7 +672,11 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       roleRequests,
       notifications,
       adminRegistry,
+      merchantSubscriptions,
+      subscriptionPayments,
+      subscriptionAuditLogs,
       commissionRate,
+      subscriptionAmountXof,
       auditLogs,
       teamMembers,
       categoriesMeta,
@@ -632,7 +713,11 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       roleRequests,
       notifications,
       adminRegistry,
+      merchantSubscriptions,
+      subscriptionPayments,
+      subscriptionAuditLogs,
       commissionRate,
+      subscriptionAmountXof,
       auditLogs,
       teamMembers,
       categoriesMeta,

@@ -15,6 +15,7 @@ import { ProductsView } from './components/modules/ProductsView';
 import { ReportsClaimsView } from './components/modules/ReportsClaimsView';
 import { SettingsView } from './components/modules/SettingsView';
 import { ShopsView } from './components/modules/ShopsView';
+import { SubscriptionsView } from './components/modules/SubscriptionsView';
 import { UsersModule } from './components/modules/UsersModule';
 import { ValidationsView } from './components/modules/ValidationsView';
 import type { AdminModuleId } from './types/admin';
@@ -98,6 +99,8 @@ function AdminWorkspace() {
         return <PaymentsView />;
       case 'commissions':
         return <CommissionsView />;
+      case 'subscriptions':
+        return <SubscriptionsView />;
       case 'reports':
         return <ReportsClaimsView />;
       case 'notifications':
